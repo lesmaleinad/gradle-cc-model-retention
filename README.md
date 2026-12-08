@@ -27,13 +27,19 @@ It takes a few seconds. The script runs one task as a miss and then as a hit, th
 
 ## The three runs
 
-With Gradle as it ships, the miss holds 602 project instances.
+As shipped, the miss holds 602 project instances.
 
-With `-Drelease=clear`, when the model is discarded, `release.settings.gradle.kts` empties the three caches that still reference it: `ThisBuildTreeOnlyGraphElementStore`, `ResolvedVariantCache` and `VariantArtifactSetCache`. This is the approach of [#34775](https://github.com/gradle/gradle/pull/34775). Two things go wrong. A dependency resolution result that is read afterwards fails, because the reader looks its components up in the first of those caches. That is why [#34847](https://github.com/gradle/gradle/pull/34847) reverted the change. And the projects are still held, 601 of them, through a second path that the caches have nothing to do with.
+`-Drelease=clear` empties the three caches that still reference the model when it is discarded: `ThisBuildTreeOnlyGraphElementStore`, `ResolvedVariantCache` and `VariantArtifactSetCache`. This is the approach of [#34775](https://github.com/gradle/gradle/pull/34775). Two things go wrong:
 
-The second path is a build operation listener that still has "Resolve files of configuration" operations queued. `ResolvedArtifactSetResolver.visitArtifacts` creates the details and result of that operation as anonymous inner classes, so each queued one keeps the operation, its resolution host and the project.
+- A dependency resolution result read afterwards fails, because the reader looks up its components in `ThisBuildTreeOnlyGraphElementStore`. [#34847](https://github.com/gradle/gradle/pull/34847) reverted the change for this reason.
+- The projects are still held, 601 of them. A build operation listener still has "Resolve files of configuration" operations queued. `ResolvedArtifactSetResolver.visitArtifacts` creates their details and results as anonymous inner classes, so each one keeps the operation, its resolution host and the project.
 
-`-Drelease=snapshot` handles both. Each entry of `ThisBuildTreeOnlyGraphElementStore` is replaced by the values the reader takes from it: the component's id and module version id, and the variant's name, attributes and capabilities. The details and results are detached from their operation as they are handed to listeners. The projects are released and the late read works.
+`-Drelease=snapshot` handles both:
+
+- It replaces each entry of `ThisBuildTreeOnlyGraphElementStore` with the values the reader takes from it: the component's id and module version id, and the variant's name, attributes and capabilities.
+- It detaches the details and results from their operation as they are handed to listeners.
+
+The projects are released and the late read works.
 
 ## Both failures depend on timing
 
