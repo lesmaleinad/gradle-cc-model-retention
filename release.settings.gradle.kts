@@ -30,62 +30,59 @@ val caches = listOf(services.get(ResolvedVariantCache::class.java), services.get
 fun map(owner: Any, name: String): MutableMap<Any, Any> =
     owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner) as MutableMap<Any, Any>
 
-inline fun <reified T : Any> snapshot(values: Map<String, Any?>): T =
-    Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { proxy, method, args ->
-        when (method.name) {
-            in values -> values[method.name]
-            "hashCode" -> System.identityHashCode(proxy)
-            "equals" -> proxy === args?.get(0)
-            else -> throw UnsupportedOperationException("${method.name} is not in the snapshot")
-        }
+// An instance of T that answers only the getters named in `values`.
+inline fun <reified T : Any> snapshot(values: Map<String, Any>): T =
+    Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->
+        values.getValue(method.name)
     } as T
 
 // What StreamingResolutionResultBuilder.GraphDeserializer reads from a stored component and a stored variant.
-fun snapshot(state: ComponentGraphResolveState): ComponentGraphResolveState {
-    val metadata = snapshot<ComponentGraphResolveMetadata>(
-        mapOf("getId" to state.metadata.id, "getModuleVersionId" to state.metadata.moduleVersionId),
-    )
-    return snapshot(mapOf("getInstanceId" to state.instanceId, "getId" to state.id, "getMetadata" to metadata))
-}
+fun snapshot(state: ComponentGraphResolveState): ComponentGraphResolveState = snapshot(
+    mapOf(
+        "getId" to state.id,
+        "getMetadata" to snapshot<ComponentGraphResolveMetadata>(mapOf("getModuleVersionId" to state.metadata.moduleVersionId)),
+    ),
+)
 
-fun snapshot(state: VariantGraphResolveState): VariantGraphResolveState {
-    val metadata = snapshot<VariantGraphResolveMetadata>(
-        mapOf(
-            "getName" to state.metadata.name,
-            "getAttributes" to state.metadata.attributes,
-            "getCapabilities" to state.metadata.capabilities,
+fun snapshot(state: VariantGraphResolveState): VariantGraphResolveState = snapshot(
+    mapOf(
+        "getMetadata" to snapshot<VariantGraphResolveMetadata>(
+            mapOf(
+                "getName" to state.metadata.name,
+                "getAttributes" to state.metadata.attributes,
+                "getCapabilities" to state.metadata.capabilities,
+            ),
         ),
-    )
-    return snapshot(mapOf("getInstanceId" to state.instanceId, "getName" to state.name, "getMetadata" to metadata))
-}
+    ),
+)
 
 // The details and result of the "Resolve files of configuration" operation are anonymous inner classes of the
 // operation, so whoever still holds one also holds the operation, its resolution host and the project. This clears
 // that reference as the objects are handed to listeners.
-class DetachResolveArtifactsMarkers : BuildOperationListener {
+class DetachResolveArtifactsOperation : BuildOperationListener {
     override fun started(operation: BuildOperationDescriptor, event: OperationStartEvent) = detach(operation.details)
 
     override fun progress(id: OperationIdentifier, event: OperationProgressEvent) = Unit
 
     override fun finished(operation: BuildOperationDescriptor, event: OperationFinishEvent) = detach(event.result)
 
-    private fun detach(marker: Any?) {
-        if (marker is ResolveArtifactsBuildOperationType.Details || marker is ResolveArtifactsBuildOperationType.Result) {
-            marker.javaClass.declaredFields
-                .filter { it.isSynthetic && it.name.startsWith("this$") }
-                .forEach { it.apply { isAccessible = true }.set(marker, null) }
+    private fun detach(detailsOrResult: Any?) {
+        if (detailsOrResult is ResolveArtifactsBuildOperationType.Details || detailsOrResult is ResolveArtifactsBuildOperationType.Result) {
+            detailsOrResult.javaClass.declaredFields
+                .filter { it.name.startsWith("this$") }
+                .forEach { it.apply { isAccessible = true }.set(detailsOrResult, null) }
         }
     }
 }
 
 if (release != null) {
     val operationListeners = services.get(BuildOperationListenerManager::class.java)
-    val detachMarkers = DetachResolveArtifactsMarkers()
-    if (release == "snapshot") operationListeners.addListener(detachMarkers)
+    val detach = DetachResolveArtifactsOperation()
+    if (release == "snapshot") operationListeners.addListener(detach)
 
     services.get(ListenerManager::class.java).addListener(object : BuildModelLifecycleListener {
         override fun beforeModelDiscarded(model: GradleInternal, buildFailed: Boolean) {
-            operationListeners.removeListener(detachMarkers)
+            operationListeners.removeListener(detach)
             caches.forEach { map(it, "cache").clear() }
             if (release == "snapshot") {
                 map(store, "components").replaceAll { _, state -> snapshot(state as ComponentGraphResolveState) }

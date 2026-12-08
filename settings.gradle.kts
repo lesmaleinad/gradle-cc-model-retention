@@ -51,13 +51,11 @@ class LateListener(private val listeners: BuildOperationListenerManager) : Build
     }
 
     private fun components(root: ResolvedComponentResult): Int {
-        val seen = mutableSetOf(root)
-        val pending = ArrayDeque(listOf(root))
-        while (pending.isNotEmpty()) {
-            pending.removeFirst().dependencies.filterIsInstance<ResolvedDependencyResult>().forEach {
-                if (seen.add(it.selected)) pending += it.selected
-            }
+        val seen = mutableSetOf<ResolvedComponentResult>()
+        fun visit(component: ResolvedComponentResult) {
+            if (seen.add(component)) component.dependencies.forEach { visit((it as ResolvedDependencyResult).selected) }
         }
+        visit(root)
         return seen.size
     }
 }
