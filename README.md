@@ -32,7 +32,7 @@ As shipped, the miss holds 602 project instances.
 `-Drelease=clear` empties the three caches that still reference the model when it is discarded: `ThisBuildTreeOnlyGraphElementStore`, `ResolvedVariantCache` and `VariantArtifactSetCache`. This is the approach of [#34775](https://github.com/gradle/gradle/pull/34775). Two things go wrong:
 
 - A dependency resolution result read afterwards fails, because the reader looks up its components in `ThisBuildTreeOnlyGraphElementStore`. [#34847](https://github.com/gradle/gradle/pull/34847) reverted the change for this reason.
-- The projects are still held, 601 of them. A build operation listener still has "Resolve files of configuration" operations queued. `ResolvedArtifactSetResolver.visitArtifacts` creates their details and results as anonymous inner classes, so each one keeps the operation, its resolution host and the project.
+- The configured projects stay reachable through any build operation listener that still has "Resolve files of configuration" operations queued. `ResolvedArtifactSetResolver.visitArtifacts` creates their details and results as anonymous inner classes, so each one keeps the operation, its resolution host and the project.
 
 `-Drelease=snapshot` handles both:
 
