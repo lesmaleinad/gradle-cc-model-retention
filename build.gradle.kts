@@ -1,12 +1,24 @@
-// Sleeps during execution so run.sh can take a class histogram of the daemon.
-abstract class HoldOpen : DefaultTask() {
+import java.lang.management.ManagementFactory
+import javax.management.ObjectName
+
+// Counts the project instances that are reachable while a task executes.
+abstract class CountProjects : DefaultTask() {
     @get:InputFiles
     abstract val classpath: ConfigurableFileCollection
 
     @TaskAction
-    fun hold() {
-        println("HOLD-OPEN pid=${ProcessHandle.current().pid()}")
-        Thread.sleep(25_000)
+    fun count() {
+        // The same command as `jcmd <pid> GC.class_histogram`. It runs a full collection first.
+        val histogram = ManagementFactory.getPlatformMBeanServer().invoke(
+            ObjectName("com.sun.management:type=DiagnosticCommand"),
+            "gcClassHistogram",
+            arrayOf(emptyArray<String>()),
+            arrayOf(Array<String>::class.java.name),
+        ) as String
+        val projects = histogram.lineSequence()
+            .map { it.trim().split(Regex("\\s+")) }
+            .first { it.getOrNull(3) == "org.gradle.api.internal.project.DefaultProject_Decorated" }[1]
+        println("$projects DefaultProject_Decorated instances")
     }
 }
 
@@ -16,7 +28,7 @@ subprojects {
     if (index > 1) {
         dependencies { "implementation"(project(":p${index - 1}")) }
     }
-    tasks.register<HoldOpen>("holdOpen") {
+    tasks.register<CountProjects>("countProjects") {
         classpath.from(configurations.named("runtimeClasspath"))
     }
 }
