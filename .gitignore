@@ -1,0 +1,4 @@
+.gradle/
+/p*/
+out_*.log
+histo_*.txt
