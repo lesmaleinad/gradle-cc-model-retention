@@ -1,4 +1,5 @@
 import org.gradle.api.internal.GradleInternal
+import org.gradle.api.internal.artifacts.ResolveArtifactsBuildOperationType
 import org.gradle.api.internal.artifacts.ivyservice.resolveengine.artifact.VariantArtifactSetCache
 import org.gradle.api.internal.artifacts.ivyservice.resolveengine.result.ThisBuildTreeOnlyGraphElementStore
 import org.gradle.internal.build.BuildModelLifecycleListener
@@ -7,11 +8,19 @@ import org.gradle.internal.component.model.ComponentGraphResolveState
 import org.gradle.internal.component.model.VariantGraphResolveMetadata
 import org.gradle.internal.component.model.VariantGraphResolveState
 import org.gradle.internal.event.ListenerManager
+import org.gradle.internal.operations.BuildOperationDescriptor
+import org.gradle.internal.operations.BuildOperationListener
+import org.gradle.internal.operations.BuildOperationListenerManager
+import org.gradle.internal.operations.OperationFinishEvent
+import org.gradle.internal.operations.OperationIdentifier
+import org.gradle.internal.operations.OperationProgressEvent
+import org.gradle.internal.operations.OperationStartEvent
 import org.gradle.internal.resolve.resolver.ResolvedVariantCache
 import java.lang.reflect.Proxy
 
 // -Drelease=clear     empties the three caches that keep the configured projects reachable.
-// -Drelease=snapshot  empties two of them and keeps, for each entry of the third, the values a later read takes.
+// -Drelease=snapshot  empties two of them, keeps for each entry of the third the values a later read takes, and
+//                     detaches the "Resolve files" details and results from their operation.
 val release = System.getProperty("release")
 val services = (gradle as GradleInternal).services
 val store = services.get(ThisBuildTreeOnlyGraphElementStore::class.java)
@@ -50,9 +59,33 @@ fun snapshot(state: VariantGraphResolveState): VariantGraphResolveState {
     return snapshot(mapOf("getInstanceId" to state.instanceId, "getName" to state.name, "getMetadata" to metadata))
 }
 
+// The details and result of the "Resolve files of configuration" operation are anonymous inner classes of the
+// operation, so whoever still holds one also holds the operation, its resolution host and the project. This clears
+// that reference as the objects are handed to listeners.
+class DetachResolveArtifactsMarkers : BuildOperationListener {
+    override fun started(operation: BuildOperationDescriptor, event: OperationStartEvent) = detach(operation.details)
+
+    override fun progress(id: OperationIdentifier, event: OperationProgressEvent) = Unit
+
+    override fun finished(operation: BuildOperationDescriptor, event: OperationFinishEvent) = detach(event.result)
+
+    private fun detach(marker: Any?) {
+        if (marker is ResolveArtifactsBuildOperationType.Details || marker is ResolveArtifactsBuildOperationType.Result) {
+            marker.javaClass.declaredFields
+                .filter { it.isSynthetic && it.name.startsWith("this$") }
+                .forEach { it.apply { isAccessible = true }.set(marker, null) }
+        }
+    }
+}
+
 if (release != null) {
+    val operationListeners = services.get(BuildOperationListenerManager::class.java)
+    val detachMarkers = DetachResolveArtifactsMarkers()
+    if (release == "snapshot") operationListeners.addListener(detachMarkers)
+
     services.get(ListenerManager::class.java).addListener(object : BuildModelLifecycleListener {
         override fun beforeModelDiscarded(model: GradleInternal, buildFailed: Boolean) {
+            operationListeners.removeListener(detachMarkers)
             caches.forEach { map(it, "cache").clear() }
             if (release == "snapshot") {
                 map(store, "components").replaceAll { _, state -> snapshot(state as ComponentGraphResolveState) }

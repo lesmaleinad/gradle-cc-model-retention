@@ -1,6 +1,7 @@
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.internal.GradleInternal
+import org.gradle.api.internal.artifacts.ResolveArtifactsBuildOperationType
 import org.gradle.api.internal.artifacts.configurations.ResolveConfigurationDependenciesBuildOperationType
 import org.gradle.api.internal.tasks.execution.ExecuteTaskBuildOperationDetails
 import org.gradle.internal.operations.BuildOperationDescriptor
@@ -10,6 +11,7 @@ import org.gradle.internal.operations.OperationFinishEvent
 import org.gradle.internal.operations.OperationIdentifier
 import org.gradle.internal.operations.OperationProgressEvent
 import org.gradle.internal.operations.OperationStartEvent
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 (1..300).forEach {
@@ -20,16 +22,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 apply(from = "release.settings.gradle.kts")
 
-// Reads a dependency resolution result late, once the first task starts. A listener that queues build operations
-// does this when it is behind, as the Develocity plugin is on a large build.
+// Behaves as a listener that queues build operations does when it is behind, as the Develocity plugin is on a large
+// build: it still holds the "Resolve files" details and results while tasks execute, and it reads a dependency
+// resolution result late, once the first task starts.
 class LateListener(private val listeners: BuildOperationListenerManager) : BuildOperationListener {
     private val reported = AtomicBoolean()
+    private val queued = ConcurrentLinkedQueue<Any>()
     private var resolution: ResolveConfigurationDependenciesBuildOperationType.Result? = null
 
     override fun started(operation: BuildOperationDescriptor, event: OperationStartEvent) {
         val details = operation.details
+        if (details is ResolveArtifactsBuildOperationType.Details) queued += details
         if (details is ExecuteTaskBuildOperationDetails && reported.compareAndSet(false, true)) {
-            listeners.removeListener(this)
             val read = runCatching { "read ${components(resolution!!.rootComponent)} components" }
                 .getOrElse { "failed: ${generateSequence(it) { e -> e.cause }.last().message}" }
             println("late read of a dependency resolution result $read")
@@ -40,6 +44,9 @@ class LateListener(private val listeners: BuildOperationListenerManager) : Build
 
     override fun finished(operation: BuildOperationDescriptor, event: OperationFinishEvent) {
         val result = event.result
+        if (result is ResolveArtifactsBuildOperationType.Result) queued += result
+        // The manager is shared by every build in the daemon, so leave it once the counting task is done.
+        if ((operation.details as? ExecuteTaskBuildOperationDetails)?.taskPath == ":p300:countProjects") listeners.removeListener(this)
         if (result is ResolveConfigurationDependenciesBuildOperationType.Result) resolution = result
     }
 
